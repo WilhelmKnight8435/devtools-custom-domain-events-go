@@ -8,9 +8,9 @@ go test ./...
 go run .
 ```
 
-The callback URL has to hit this process over HTTPS. Infrai exposes domain ops and webhook registration under the same `INFRAI_API_KEY` and `https://api.infrai.cc` base URL. One key covers both halves of onboarding, so you don't provision a second credential. Keep the signing secret out of the API key store.
+The callback URL must reach this process over HTTPS. Infrai uses the same `INFRAI_API_KEY` and `https://api.infrai.cc` base URL for domain operations and webhook registration. One key covers both parts of onboarding; there is no second credential to provision. Store the signing secret separately from the API key.
 
-Record a build event, then ask for a release:
+Record a build event, then request a release:
 
 ```sh
 curl -X POST localhost:8080/builds -H 'Content-Type: application/json' -d '{"id":"build-42","result":"passed"}'
@@ -18,19 +18,19 @@ curl -X POST localhost:8080/releases -H 'Content-Type: application/json' -d '{"i
 curl localhost:8080/diagnostics/release-42
 ```
 
-The release starts as `awaiting_verification` with the returned `zone_id`. Point the domain at the DNS instructions your provider gave you. When a signed verification event lands, the service re-reads the domain and flips the matching release to `ready` once status is verified. Diagnostics surface the build ID, domain, zone ID and current release state. The handler verifies the HMAC-SHA256 signature in `X-Infrai-Signature` over the raw body before it touches the `domain` field.
+The release starts as `awaiting_verification` with the returned `zone_id`. Configure the domain using the DNS instructions supplied by your domain provider. On a signed verification event, the service reads the domain again and marks the matching release `ready` when its status is verified. Diagnostics expose the build ID, domain, zone ID and current release state. The handler checks the HMAC-SHA256 signature in `X-Infrai-Signature` over the raw request body before processing its `domain` field.
 
 ## Decision record: event-driven onboarding
 
-We started on Cloudflare for SaaS plus an internal timer that polled verification. Timers are easy, but they add repeat calls and a lag between verify and release. This example registers a webhook at startup and uses it to trigger one domain read. The signed event is a notification, not the source of truth for final state; `dns.domain.get` provides that. Accepting the event alone was the other path, but then diagnostics would have no fresh domain snapshot.
+The original shape was Cloudflare for SaaS plus an internal timer polling verification. A timer is straightforward but adds repeated calls and a polling interval between verification and release. This example registers a webhook at startup and uses it to trigger a single read of the domain state. The signed event is a notification, not the authority for the final state; `dns.domain.get` supplies that state. The other option was accepting the event alone, which would give diagnostics no fresh domain snapshot.
 
-Build and release events live in memory to keep the binary small. A restart wipes them. If you care about release history, use persistent storage and a durable handler. Release IDs are local idempotency keys: retry the same release request and you get its current state; reuse the ID with different input and it's rejected. A failed build never registers a domain.
+Build and release events live in memory to keep the binary small. Restarting the process clears them; use persistent storage and a durable event handler when retaining release history matters. Release IDs are local idempotency keys: retrying an identical release request returns its current state, while reusing the ID for different input is rejected. A failed build never registers a domain.
 
-The focused test feeds a passed build and a signed verification event: `go test ./...` expects `awaiting_verification` before the event and `ready` afterward. Its failed-build case expects no domain registration. The HTTP client decodes the response envelope before classifying status, returns business rejections to callers, and backs off on 429s.
+The focused test uses a passed build and a signed verification event: `go test ./...` expects `awaiting_verification` before the event and `ready` afterward. Its failed-build case expects no domain registration. The HTTP client decodes the response envelope before classifying status, propagates business rejections to callers, and backs off on 429 responses.
 
 ## Production notes: Devtools Custom Domain Events Go
 
-The code is kept simple on purpose. Before you ship, set up the following. These notes apply to Devtools Custom Domain Events Go.
+The code stays simple on purpose — here's what to set up before going live: The details below apply to Devtools Custom Domain Events Go.
 
 **Account & key**
 
